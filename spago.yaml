@@ -1,0 +1,17 @@
+package:
+  name: purlog
+  dependencies:
+    - arrays
+    - foldable-traversable
+    - integers
+    - maybe
+    - ordered-collections
+    - partial
+    - prelude
+    - st
+    - tuples
+    - unsafe-coerce
+
+workspace:
+  packageSet:
+    registry: 77.7.0

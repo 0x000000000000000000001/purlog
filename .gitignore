@@ -1,0 +1,9 @@
+.spago/
+.mu-cache/
+.purmeta/
+output/
+bin/
+bench/data/
+.build/
+.psc-ide-port
+.DS_Store
