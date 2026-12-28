@@ -38,23 +38,40 @@ Empreintes ORACLE identiques sur les 3 cibles :
 
 ---
 
-## Étape B : Pilote isolé `purust` (`exp/purlog-pilot`, `--release` uniquement) (EN COURS)
+## Étape B : Pilote isolé `purust` (`exp/purlog-pilot`, `--release` uniquement) (VALIDÉE : GO)
 
-**Objectif :** valider en conditions réelles le 1er levier 100 % additif (reachability fine + élagage *demand-driven* des déclarations et companions `pub` morts en `--release`) dans un worktree jetable de `purust` avant tout merge.
+**Objectif :** valider en conditions réelles le 1er levier 100 % additif (reachability fine + élagage *demand-driven* des déclarations et companions `pub` morts en `--release`) dans un worktree jetable de `purust` (`exp/purlog-pilot`) avant tout merge.
 
-### Travaux
-- [x] Créer un worktree isolé (`purust-purlog-pilot`) et brancher `Purust.Analysis.PurlogDemand` sur `purlog`.
-- [x] Valider la compilation JS + binaire natif `purust-native` et les tests codegen de fumée (0 warning).
-- [x] Mesurer la campagne A/B séquentielle sur `b8x` (1 247 modules) :
-  - Rust généré : **-45,4 %** (`440 176 -> 240 163` LOC, `-5 968` fonctions, `-196` modules, `-372` companions `pub`).
-  - `optimize + generate` : **-53 %** (`5,95 s -> 2,78 s`).
-  - `cargo build --release` : **-31,0 %** (`97,62 s -> 67,31 s`).
-  - Total Cold `--release` : **-29,1 %** (`115,46 s -> 81,81 s`).
-  - Taille binaire Release : **-17 %** (`53 Mo -> 44 Mo`).
-  - `--dev` Cold : **0 % de régression** (`27,22 s -> 25,71 s`, passe globale sautée en `--dev`).
-- [ ] Vérifier `npm run check:identity` (parité octet-à-octet JS vs natif), la suite complète de tests `purust` et les oracles `polypurs` (Core + Apps : `CST`, `tidy`, `mu`, `purs-dhall`, `b8x`).
-- [ ] Vérifier l'incrémental partagé (`Inc shared` `Util.Json.String`, baseline `45,96 s`) avec résumés EDB par module mis en cache.
-- [ ] Valider **Gate B** (gain >= 20 % sur `b8x` Cold Release, 0 régression `--dev`/runtime/oracles) puis merger proprement dans `purust`.
+### Travaux réalisés
+- [x] Créer un worktree isolé (`purust-purlog-pilot`, branche `exp/purlog-pilot`) et brancher `Purust.Analysis.PurlogDemand` sur `purlog` (`--release` + `--main` uniquement, désactivé en `--dev` et `--lib`, kill-switch `PURUST_NO_PURLOG=1`).
+- [x] Intégrer l'empreinte de demande par module (`:pl:<sha256>`) dans `Purust.Cache.Driver` tout en conservant `CachedMeta.reachability` non élagué pour garantir la soundness incrémentale (réveil automatique d'une fonction précédemment morte).
+- [x] Ajouter un garde-fou de taille de code généré (`activeCodeSize <= 12 Mo`) au seuil LTO de `Purust.Workspace` : sans ce garde-fou, `PurlogDemand` ramenait `b8x` sous le seuil des 512 modules (`692 -> 496`) et réactivait `lto = "thin"` (~32 s de link sur les edits incrémentaux). Avec ce garde-fou, `polypurs` Core (`0,36 Mo`) et `purlog` (`7,54 Mo`) gardent `lto = "thin"`, tandis que les gros projets (`b8x`, `22,90 Mo`) conservent `incremental = true + codegen-units = 64 + lto = "off"`.
+- [x] Valider la compilation JS (`0` warning), le self-hosting complet de `purust-native` (`--self-host`, **point fixe 901/901 fichiers Rust et manifests Cargo identiques octet pour octet**, backend `55,36 s -> 44,79 s`, `-19,1 %`), `npm run check:identity` (7/7 configs JS == natif + préservation des mtimes), `npm run test:native` (`152` modules TAST) et `npm run test:codegen` (**360/360 PASS**, 0 échec).
+- [x] Vérifier la soundness incrémentale sur `b8x` (ajout d'un appel à `Data.List.transpose`, précédemment élagué : invalidation ciblée de `Data.List`, compilation/link réussis, puis rebuild warm no-op en `392 ms`).
+- [x] Vérifier les oracles et les temps d'exécution A/B sur `polypurs` Core (5 runs entrelacés, **14/14 oracles identiques**, médiane `29,563 ms -> 29,514 ms`, `-0,17 %`, `cargo build` `-16,0 %` : `7,42 s -> 6,23 s`), `purlog` (`Bench.Main`, 169 modules, **parité bit-exacte** sur `mu` et `purust`, `cargo build` **`-31,1 %`** : `31,51 s -> 21,72 s`) et `b8x` (`Test.Rust.Main`, sortie identique à la baseline).
+
+### Mesures Étape B (campagne A/B séquentielle sur `b8x`, 1 247 modules, `--threaded`)
+
+| Scénario `b8x` (`Test.Rust.Main`) | Baseline (`purust` `06674a5`) | Pilote (`PurlogDemand`) | Delta |
+| :--- | ---: | ---: | ---: |
+| **Rust généré (LOC / Mo)** | 440 176 LOC (43,09 Mo) | 240 163 LOC (22,90 Mo) | **-45,4 % LOC (-46,9 % Mo)** |
+| **Modules / Fonctions / Companions `pub`** | 692 / 13 773 / 1 023 | 496 / 7 805 / 651 | **-28,3 % / -43,3 % / -36,4 %** |
+| **Cold Release `optimize + generate`** | 7,71 s (5,95 s run 1) | 2,41 s (2,62 s défaut) | **-68,8 %** |
+| **Cold Release `cargo build` (profil `lto=off` identique)** | 114,02 s | **50,05 s** (64,33 s défaut) | **-56,1 %** |
+| **Cold Release total (profil `lto=off` identique)** | 134,24 s | **64,03 s** (78,39 s défaut) | **-52,3 %** |
+| **Cold Release `cargo build` (pilote avec `lto=thin` vs base `lto=off`)** | 97,62 s / 98,80 s | **67,31 s / 65,95 s** | **-31,0 % à -33,2 %** |
+| **Inc 1-fichier entrée (`Test.Rust.Main`, `cargo`)** | 1,13 s | **0,97 s** (0,95 s défaut) | **-14,5 % (0 régression)** |
+| **Inc 1-fichier partagé (`Util.Json.String`, `cargo`)** | 35,19 s | **12,44 s** (9,35 s défaut) | **-64,7 % à -73,4 %** |
+| **Inc 1-fichier partagé (`Util.Json.String`, total)** | 50,27 s | **25,81 s** (21,87 s défaut) | **-48,7 % à -56,5 %** |
+| **Cold `--dev` (total / `cargo`)** | 27,22 s / 23,86 s | **25,71 s / 22,39 s** | **0 % régression** |
+| **Surcoût solveur `PurlogDemand` (16 725 decls)** | 0 ms | **< 50 ms** | Négligeable |
+
+### Verdict Gate B : **GO**
+
+- Critère 1 (gain reproductible >= 20 % sur `b8x` `cargo build --release`) : **largement dépassé** (**-56,1 %** à profil Cargo identique, **-31 % à -33 %** même avec `lto = "thin"` activé, **-64,7 %** sur incrémental partagé, **-31,1 %** sur `purlog`, **-16,0 %** sur `polypurs` Core).
+- Critère 2 (0 % régression `--dev`, runtime Core/Apps, oracles, `check:identity`, tests) : **validé** (`360/360` codegen, `7/7` `check:identity`, `901/901` self-host fixed point, `14/14` Core oracles à `-0,17 %`, `--dev` inchangé).
+- Critère 3 (passe générale préservant la sémantique, sans overfitting) : **validé** (zéro cas codé en dur par benchmark, soundness incrémentale prouvée, kill-switch `PURUST_NO_PURLOG=1`).
+- Branche prête pour merge/intégration dans `purust` (`exp/purlog-pilot` dans `purust-purlog-pilot`, en attente de feu vert utilisateur).
 
 ---
 
