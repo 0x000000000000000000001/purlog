@@ -4,10 +4,11 @@ Ce document définit une progression empirique, **100 % réversible** et orient�
 
 ## Principes directeurs (anti-miettes)
 
-1. **Additif d'abord, consolidation ensuite :** brancher en priorité les analyses que les compilateurs ne savent *pas* faire aujourd'hui (gains 100 % nets), puis seulement remplacer les anciens points fixes ad-hoc un par un avec `polypurs` en garde-fou (pour éviter le piège `+N / -M` et toute régression).
-2. **Zéro régression `--dev` :** toute passe globale *whole-program* s'exécute uniquement en `--release` (sur résumés EDB par module mis en cache), jamais sur le chemin chaud `--dev`.
-3. **Seuil anti-miettes :** ne lancer ou conserver un chantier que s'il vise un gain mesurable d'au moins **5 à 10 %** (compile-time, taille binaire ou runtime applicatif réel) ou une réduction nette de dette architecturale.
-4. **Parité multi-hôtes stricte :** tout le noyau `Purlog.*` reste 100 % PureScript zéro-FFI (`check:identity` JS = Go = Rust et `CGO_ENABLED=0`).
+1. **Isolation stricte en worktrees pilotes (zéro intégration anticipée) :** toute la campagne expérimentale (Vagues 1, 2 et 3) est menée **exclusivement dans des worktrees jetables dédiés** (`purust-purlog-pilot`, puis si besoin `purescript-backend-optimizer-purlog-pilot`, `gopurs-purlog-pilot`, etc. sur branches `exp/purlog-pilot`). Aucune intégration ni modification dans les dépôts principaux (`purust/purust`, `purescript-backend-optimizer`, `gopurs/gopurs`, `mu`, `polypurs`, `b8x`, `octopurs`, `purwgsl`) tant que l'expérience globale n'est pas jugée concluante et validée par l'utilisateur.
+2. **Additif d'abord, consolidation ensuite :** brancher en priorité les analyses que les compilateurs ne savent *pas* faire aujourd'hui (gains 100 % nets), puis seulement remplacer les anciens points fixes ad-hoc un par un avec `polypurs` en garde-fou (pour éviter le piège `+N / -M` et toute régression).
+3. **Zéro régression `--dev` :** toute passe globale *whole-program* s'exécute uniquement en `--release` (sur résumés EDB par module mis en cache), jamais sur le chemin chaud `--dev`.
+4. **Seuil anti-miettes :** ne lancer ou conserver un chantier que s'il vise un gain mesurable d'au moins **5 à 10 %** (compile-time, taille binaire ou runtime applicatif réel) ou une réduction nette de dette architecturale.
+5. **Parité multi-hôtes stricte :** tout le noyau `Purlog.*` reste 100 % PureScript zéro-FFI (`check:identity` JS = Go = Rust et `CGO_ENABLED=0`).
 
 ---
 
