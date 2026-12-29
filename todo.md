@@ -96,7 +96,7 @@ Empreintes ORACLE identiques sur les 3 cibles :
   - `0dca19e` : `E0382` sur `GetProp (GetCtorField (Tuple unboxé))` au `__vborrow` (`UnboxedVars.purs`, `ReuseContextOps.purs`, test `unboxed-tuple-prop-vborrow.mjs`) et off-by-one dans la scalarisation `__fl_bsi_` / `__fl_sm_` (`EmitFoldRecAcc.purs`, `EmitFoldRec.purs`, test `fold-rec-batch-set-insert-order.mjs`).
   - `6a1a066` : bug `UnboxedEitherTuple` / `UnboxedRightTupleUnpacked` révélé en compilant `PureScript.CST.parseModule` en Rust (`E0308`/`E0382`/`E0507`, corrigé sur 20 fichiers source + test multi-types Rc/`--threaded` `tests/codegen/unboxed-either-tuple-branch.mjs`, `367/367` codegen, `7/7` `check:identity`, `386` conventions).
   - `7804c5a` : treillis 3 états dans `Purust.CodeGen.Ir.Analysis.continuesLoop` (`0 = may return`, `1 = Fail`, `2 = continues loop`) corrigeant `E0282` sur tout `Branch` mêlant `continue;` TCO et `Fail _`, et reconstruction de `bin/purust.js` sur `edge-purust` `768aad6` (`367/367` codegen, `7/7` `check:identity`).
-- [ ] **Rafraîchir `Focus on b8x` dans `polypurs`** maintenant que les 5 backends sont poussés sur `edge` (`purust` `7804c5a`, `gopurs` `3dba60fd`, `phpurs` `fa4b89b`, `purjs` `d111f2a`, `pypurs` `5c44adb`), pour acter officiellement les nouveaux temps de compilation et les gains Vague 2.3.
+- [ ] **Rafraîchir `Focus on b8x` dans `polypurs`** maintenant que les 5 backends sont poussés sur `edge` (`purust` `7804c5a`, `gopurs` `8e2b9844`, `phpurs` `fa4b89b`, `purjs` `d111f2a`, `pypurs` `5c44adb`), pour acter officiellement les nouveaux temps de compilation et les gains Vague 2.3 + élimination d'allocations `gopurs`.
 - [x] **Passe post-PBO mutualisée dans `purescript-backend-optimizer` (`PureScript.Backend.Optimizer.PostPboDemand`) & déploiement sélectif sur les backends (VALIDÉ & POUSSÉ) :**
   - **Module partagé PBO (`10e665d` sur `main`/`edge-phpurs`, propagé sur `edge-purust` `a3f7f8c`, `edge-purjs`/`edge-gopurs` `3d87ede`, `edge-pypurs` `6ca0609`) :** `extractBackendDeclRefs` (couvrant `Var`, `CtorSaturated`, `GetCtorField` et `OpIsTag`), `pruneBackendModule` (élagage des bindings/imports morts post-PBO + promotion automatique des bindings privés exposés cross-module par l'inlining PBO), `cachedPostPboStateFor`, `isCachedPostPboSound` et `findWokenCachedModules`. Validé par **`56/56` `npm run test:all`** (dont `test/post-pbo-demand.mjs` + `rust:cargo-test`).
   - **Verdicts empiriques par backend sur `b8x` (runs séquentiels entrelacés au calme, `OFF` vs `ON` sur le même binaire natif) :**
@@ -136,16 +136,13 @@ Empreintes ORACLE identiques sur les 3 cibles :
 - **Cause empirique :** les 893 allocations `Arc::new` chaudes ne viennent pas de helpers top-level à appelant unique mais des continuations CPS/trampoline (`more (\_ -> ...)`) créées dynamiquement à chaque token dans `PureScript.CST.Parser.Monad.bind`. Forcer `InlineAlways` globalement grossit l'IR LLVM / l'empreinte icache des combinateurs chauds, tandis que la réduction des exports par `Purlog.Demand` débloque déjà gratuitement l'heuristique conservatrice `singleUsePrivate` de PBO.
 - **Décision :** **NO-GO** (hook `PURUST_PURLOG_INLINE` retiré du pilote).
 
-### 1.2 ABI compositionnelle par paramètre (suppression des `blockedNames` et des bornes `fixpoint 6`)
-- [ ] Unifier les analyses d'emprunt/consommation (`strBorrow`, `rcPborrow`, `valBorrow`, `effBorrow`, `sliceForward`, `&dyn Fn` `hoParamNonEscaping`, `unboxedRet`) dans un seul solveur stratifié `purlog` travaillant sur résumés cross-module.
-- [ ] Générer des conventions d'appel compositionnelles par paramètre (ex. `&str` + `&dyn Fn` + `owned` sur la même fonction) en supprimant progressivement les 11 ensembles d'exclusion `blockedNames` (`CodeGen.purs:580-650`) et les shims `computeSyncedLocal*`.
-- [ ] Valider la non-régression sur les 148 benchmarks Core `polypurs` (pas d'effet `+N / -(N - epsilon)`) et mesurer les gains nets sur `CST`, `tidy` et `purs-jq`.
-- **Gate 1.2 :** 0 régression Core, réduction nette des LOC d'analyse dans `purust`, et gain mesurable sur les applis higher-order (`CST`/`tidy`/`purs-jq`).
+### 1.2 ABI compositionnelle par paramètre (suppression des `blockedNames` et des bornes `fixpoint 6`) : **VERDICT EMPIRIQUE = NO-GO (plafond 1 à 3 %)**
+- [x] Audit empirique en lecture seule sur les 6 applis `polypurs` (`CST`, `tidy`, `purs-jq`, `hadolint`, `mu`, `typurs`) et le codegen `purust` (19k LOC d'analyses d'emprunt) : les passes existantes (`strBorrow`, `rcPborrow`, `valBorrow`, `effBorrow`, `sliceForward`, `&dyn Fn`, `unboxedRet`) couvrent déjà la quasi-totalité des appels chauds. Le plafond runtime résiduel des exclusions `blockedNames` et de la borne `fixpoint 6` est estimé à **1 à 3 %** seulement, loin sous la Gate 5 à 10 % face au risque sur `CachedMeta` / `--lib` / réutilisation Perceus.
+- **Décision :** **NO-GO** (ne pas réécrire 19k LOC pour 1 à 3 %).
 
-### 1.3 `ArenaRegion` et `AdtMonomorph` cross-module
-- [ ] Étendre l'analyse d'échappement et de régions d'arènes de `ArenaRegion/Analysis.purs` au graphe inter-modules (ex. AST produit par `Parser`, transformé par `Desugar`, consommé par `Check` dans `mu`, `CST` et `typurs`).
-- [ ] Étendre `AdtMonomorph` aux ADTs polymorphes traversant plusieurs modules lorsqu'ils restent clos à l'échelle du programme (`--release`).
-- **Gate 1.3 :** >= 10 % de gain sur `CST`, `mu` ou `typurs` sans complexifier excessivement les lifetimes Rust ni dégrader `cargo build`. Abandonner si le coût de compilation ou de complexité dépasse le gain.
+### 1.3 `ArenaRegion` et `AdtMonomorph` cross-module : **VERDICT EMPIRIQUE = NO-GO / DIFFÉRÉ (plafond 1 à 3 %)**
+- [x] Audit empirique en lecture seule sur `mu`, `typurs` et `purust` self-host : les applis `--threaded` allouent déjà les AST inter-modules en bump-allocator via `PhaseArena::enter_process()` (ex. `52/148` ADTs et `651` records dans `typurs`), et `AdtMonomorph` conserve une allocation tas `PerceusPtr<Mono_*>` (plafond < 1 à 3 %, largement sous la Gate 1.3 >= 10 %).
+- **Découverte empirique à fort ROI potentiel (hors `purlog`, futur chantier représentation mémoire `purust`) :** unboxer `Maybe T` en `Option<T>` / niche pointeur nul (supprime l'indirection `PerceusPtr<Maybe>` sur les champs optionnels d'AST/CST) et embarquer directement `Vec<PerceusPtr<T>>` / `Record_*` dans les variantes `pub enum` sans double boîte.
 
 ---
 
@@ -160,7 +157,7 @@ Empreintes ORACLE identiques sur les 3 cibles :
 ### 2.2 Reachability fine & élagage générique (`--release`)
 - [x] Élagage *demand-driven* des **déclarations et exports** livré sur les 5 backends via `Purlog.Demand` (`purust`, `purjs`, `phpurs`, `pypurs`, `gopurs`).
 - [x] **Passe post-PBO `Purlog.Demand` remontée dans le tronc commun PBO (`PureScript.Backend.Optimizer.PostPboDemand`, commit `10e665d`, propagé sur les 6 branches `edge-*`)** et branchée sélectivement selon la porte empirique anti-miettes : mergée et poussée sur **`purust`** (`33e2596` : -18,4 % LOC, -17,5 % `cargo build`), **`gopurs`** (`c713e8d` : -17,8 % total / -25,5 % `go build` en `PKGS=0`, -28,4 % CPU génération et incrémental plus rapide en `PKGS=1`) et **`phpurs`** (`fa4b89b` : -19,1 % LOC modulaire, -16,7 % Mo, -25,0 % CPU worker, 0 % pénalité incrémentale) ; écartée proprement (NO-GO mesuré) sur **`purjs`** (+12,2 % mur à cause de la double barrière DAG et bundler déjà tree-shaké) et **`pypurs`** (`translate` = 6,5 % CPU seulement).
-- [ ] Étendre au niveau **constructeurs, champs de records morts, paramètres inutilisés et formes de `Record`/`Variant` en monde clos** (gros levier sur les apps riches en `Run`, `Variant`, `Halogen`, `Argonaut`/`Yoga.JSON` comme `b8x` : structs fermées et tags entiers statiques au lieu de dictionnaires dynamiques par clés chaînes).
+- [x] **Audit empirique fin de Vague 2.2 (champs `Record` morts, constructeurs ADT morts, tags entiers `Variant`, paramètres inutilisés) : VERDICT = NO-GO / DIFFÉRÉ (plafond < 1 à 2 %).** `purust` et `gopurs` émettent déjà des structs fermées (`Record_<fields>` / `GRec_*`) ; 0 % de constructeurs morts et 0 `Variant`/`Run` sur les applis `polypurs` ; sur `b8x`, les 2,4 % de champs non lus viennent de DTO `Yoga.JSON`/`RowToList`/FFI et `Run` est dominé par `Free`/`CatList` (< 1 à 2 % CPU, ~0 % temps mur).
 
 ### 2.3 Passes runtime PBO générales + 0-CFA whole-program (`Purlog.Iteration`) (AUDITÉE, PARTIELLEMENT LIVRÉE & POUSSÉE)
 - [x] **Audit empirique du plafond réel sur `tidy-bench` (`PureScript.CST.Lexer` + `PureScript.CST.Parser` + `Tidy` + `Dodo.print`, oracle `32412660080.0`) :**
@@ -184,10 +181,12 @@ Empreintes ORACLE identiques sur les 3 cibles :
     - **ES / V8 :** `+2,2 %` (le JIT V8 dévirtualise déjà les appels monomorphes).
   - **Verdict anti-miettes :** module `WholeProgramCfa` conservé et testé dans PBO comme brique réutilisable zéro-coût lorsqu'inactif ; câblage par défaut dans `purust`/`gopurs`/`purjs` différé tant que le gain incrémental reste sous la Gate `>= 5 %` (à réévaluer en priorité sur `purust` pour des workloads fortement higher-order / callbacks cross-module).
 
-### 2.4 Résumés interprocéduraux d'effets, pureté, strictness, escape et routage `AutoPar`/`AutoGpu`
-- [ ] Remplacer le contrôle syntaxique local `hasEagerUnsafeEffect` (`Semantics.purs:3960`) par un résumé d'effets interprocédural exact (pur / total / alloue / mute `ST` / `Effect` / panique).
-- [ ] Exposer les relations de base `escapes`, `unique_owner` et `no_alias` consommables directement par les passes spécifiques de chaque backend.
-- [ ] **Routage `AutoPar` / `AutoGpu` cross-module (`purust`, `gopurs`, `purwgsl`) :** exploiter la preuve interprocédurale de pureté / non-panique / non-allocation pour débloquer la parallélisation multi-cœurs CPU et le déchargement GPU WGSL sur des callbacks `Data.Array` définis dans d'autres modules (qui retombent aujourd'hui en CPU séquentiel faute d'analyse cross-module).
+### 2.4 Résumés interprocéduraux d'effets, pureté, strictness, escape et routage `AutoPar`/`AutoGpu` : **VERDICT EMPIRIQUE = NO-GO (déjà couverts ou plafond < 1 à 3 %)**
+- [x] **Audit empirique en lecture seule :**
+  - `hasEagerUnsafeEffect` (`Semantics.purs`) effectue déjà un BFS cross-module à 64 pas et reste optimiste sur les appelés absents (plafond résiduel ~0 %).
+  - Le routage `AutoPar` / `AutoGpu` cross-module est **déjà implémenté et mis en cache** dans `purust` (`RoutingWire`, `AutoGpuClosure`) ainsi que `AutoPar` dans `gopurs` (`workers-v5`).
+  - Sur `phpurs`, les `clone` ne représentent que `3,38 %` des allocations d'objets explicites (plafond < 1 à 3 % temps mur, sous le seuil anti-miettes).
+- **Décision :** **NO-GO** (ne pas ajouter de couche interprocédurale redondante dans PBO).
 
 ---
 
@@ -195,21 +194,31 @@ Empreintes ORACLE identiques sur les 3 cibles :
 
 Chaque backend hérite gratuitement de Vague 2 (PBO), puis ne rajoute de règles `purlog` propres **que là où le ROI est fort**.
 
-### 3.1 `gopurs` (Go) : fort levier (apps higher-order + consolidation de 40k+ LOC d'analyses)
-- [ ] **Prérequis :** retirer le parsing texte `GoRaw` (83 fichiers dans `src/Gopurs/Opt/`) des passes ciblées en introduisant un IR intermédiaire structuré propre pour les analyses.
-- [ ] Brancher 0-CFA + escape + linéarité (`__own`, `LinearOrdMapOwned`, `*GRec`, `OwnedArrayPipelines`) + plages `Int32`/ASCII **cross-module** dans `purlog` (en généralisant les 4 clés actuelles `$gopurs*`).
-- [ ] Consolider progressivement les >20 points fixes manuels dupliqués (`STStringBuilderFusion`, `STCodePointBuilderFusion`, `ValueArrayLoops`, `SlabLoops`, `STArrayLoops`, `Int32Loops`) un par un avec `polypurs` en garde-fou.
-- **Cible `polypurs` :** faire passer `CST` Go **sous `1.0x /JS`** (actuellement `1.20x`), -15 à -30 % runtime sur `CST`/`tidy`/`purs-jq` Go, et -15 à -30 % sur `b8x` Go Release (`14,20 s -> ~10 s`).
+### 3.1 `gopurs` (Go) : audit `purlog` NO-GO -> **vague générale d'élimination d'allocations LIVRÉE & MERGÉE (`gopurs/edge` `8e2b9844`)**
+- [x] **Audit empirique du solveur `purlog` cross-module Go (`escape`/`__own`/`Int32`/points fixes) : VERDICT = NO-GO / DIFFÉRÉ (plafond < 3 à 5 %).** `82/156` fichiers de `src/Gopurs/Opt/` opèrent sur `GoAst`/`GoRaw`, tandis que le profil `pprof` CPU/heap sur `CST` Go (`76,56 ms`, `1.20x /JS`) a révélé que >80 % du temps venait du GC/scheduler sur `2,67 M` allocations tas par parse causées par 5 pertes générales en codegen/opt.
+- [x] **Vague générale d'élimination d'allocations & codegen (5 passes générales, mergée sur `gopurs/edge` `8e2b9844`, zéro overfitting benchmark) :**
+  1. `BoxedHelpers.isBoxedValueComposite` + `TypedExprs` : propagation de `Just TypeValue` dans les `Branch`/`Update`/`Let` composites passés vers des slots `TypeValue` (suppression de `173k` allers-retours `UnboxRec -> BoxRec`, `-15,45 Mo`).
+  2. `BoxedHelpers.hasDirectCall` + `emitBoxedOnly` : émission d'une unique closure boxée `gopurs_runtime.Func*` pour les lambdas locales non récursives sans appel direct saturé (supprime la double allocation `Call_local_*` + wrapper).
+  3. `Gopurs.Opt.Calls.ClosedCallHoist` : hissage des appels purs clos constructeurs de closures (arité restante prouvée `>= 1` par point fixe sur `Func1..Func11` `GoRef`/`GoFuncBlock`/`GoFuncLit`, déduplication structurelle fail-closed sans collision, jamais sur thunks `Effect`/`ST` ni ADTs mutables) vers des CAFs paresseux `sync.Once` (`460` CAFs hissés dans `PureScript_CST_Parser`, `Call_..._expect` `190k -> 208` allocs, `-99,89 %`).
+  4. `Gopurs.Intrinsics.RegexMatchProjection` : projection de `Regex.match` à travers un `Let` ou `EffectBind` entourant le branchement `Just`/`Nothing` lorsque la continuation ne lit pas le tableau brut (couverture `RegexMatchWhole` `19 -> 23`, 100 % sur `CST_Lexer`, `-150k` mallocs).
+  5. `Gopurs.Opt.Calls.DominatedBranchCse` : CSE dominé des arguments `Branch`/`Update` purs, totaux et petits (`<= 24` nœuds, hors `div`/`mod`/index/flottants/appels/effets) dupliqués dans les arguments suivants d'un même appel, avec garde de shadowing et préservation de `Typed` (`RecordUpdate1` `68k -> 49k`).
+  - *Note ABI vérifiée empiriquement :* le passage de `TypeArray` en slice sans header (`-62k` mallocs / `-1,5 Mo`) a été volontairement écarté car le FFI Go externe de `purescript-backend-optimizer` (`CoreFn/Json.go`, `Json/Text.go`, `Usage.go`) attend le contrat `*[]Value` (`IntVal == 0`, vérifié par `TestFlatTypeArrayConstructorsAndAccess`). Un futur passage de ce FFI sur `ValueSlice(v)` le débloquerait proprement si souhaité.
+- [x] **Mesures A/B séquentielles strictement entrelacées (`ABBA`, 11 rounds x 11 iters au calme, corpus officiel 9 fichiers `CST`/`Tidy` 103 Ko, oracles exacts `parseSum=48077`, `fmtLenSum=105116`, validées par tests multi-types `alloc-elim-and-array-repr.test.mjs`, `runtime-contracts` `-race`, `test:profiles`, `test:ffi`, `test:cache`, `test:identity`, `check:conventions` 0 erreur ajoutée) :**
+  - **`GO_PACKAGES=1` (défaut) `CST` :** **`83,20 -> 67,94 ms` (-18,34 % médiane, -18,99 % apparié, -19,47 % min `78,46 -> 63,18 ms`)**, mallocs **`2,67M -> 2,03M` (-23,86 %, `-637k` allocs/parse)**, alloc **`150,96 -> 122,83 Mo` (-18,63 %)**, binaire `-7 Ko`.
+  - **`GO_PACKAGES=1` (défaut) `Tidy` :** **`112,10 -> 96,46 ms` (-13,95 % médiane, -15,08 % apparié, -15,19 % min `105,75 -> 89,69 ms`)**, mallocs **`3,19M -> 2,52M` (-20,96 %, `-669k` allocs/format)**, alloc **`205,99 -> 174,62 Mo` (-15,23 %)**.
+  - **`GO_PACKAGES=0` `CST` / `Tidy` :** `CST` **`82,80 -> 67,66 ms` (-18,29 % médiane, -18,08 % apparié)** | `Tidy` **`111,18 -> 96,72 ms` (-13,01 % médiane, -13,34 % apparié)** (mallocs identiques `-23,86 %` / `-20,96 %`).
+  - **Impact projeté vs baselines officielles `polypurs/README.md` :** `CST` Go (`76,56 ms`, `1.20x /JS`) passe sous `1.0x /JS` (~`62 ms` vs JS `63,74 ms`), et `tidy` (10 iters) Go (`149,77 ms`) passe sous C++ (`132,24 ms`).
+- **Pistes futures identifiées par `pprof` (sous le seuil individuel de 5 % ou chantier distinct) :** descente paresseuse des closures locales inutilisées dans certaines branches de `switch` (ex. `insertLayout`, ~2 à 3 % mallocs), construction paresseuse des erreurs de backtracking dans `expectMap` (~7,8 % mallocs), et migration de `PBO` `CoreFn/Json.go` vers `ValueSlice(v)` pour débloquer `TypeArray` sans header (~3 % mallocs / ~1,2 % Mo).
 
 ### 3.2 `purjs` (JavaScript) : levier ciblé via PBO (zéro sur-ingénierie)
 - [x] Reachability fine + `StubCache v2` livrés sur `edge` (`d111f2a` : **-25,2 %** Cold, **-22,3 %** total 4 scénarios `b8x`, **-58,8 %** LOC JS).
 - [ ] Consommer Vague 2.3 PBO en `--release` : décurryfication globale et dévirtualisation 0-CFA pour supprimer les allocations de closures redondantes.
 - [ ] **Stop là :** pas de passe escape/aliasing spécifique JS (V8 JIT fait déjà l'inlining et l'escape analysis spéculatifs).
 
-### 3.3 `phpurs` (PHP) : fort levier PBO + élision de clones uniques
-- [x] Reachability fine + `StubCache v2` + `ModuleScan` O(N) livrés sur `edge` (`f7ebc15` : **-24,9 %** Cold A/B et **6,90x** vs HEAD, **-58,4 %** LOC PHP).
-- [ ] Consommer Vague 2.3 PBO en `--release` : décurryfication globale et 0-CFA (les appels de closures PHP sont très coûteux).
-- [ ] Ajouter une règle `purlog` ciblée d'unicité/non-échappement (via Vague 2.4) pour élider les clones défensifs sur tableaux/records uniques (sans altérer la sémantique async Revolt).
+### 3.3 `phpurs` (PHP) : fort levier PBO (élision de clones différée sous 5 %)
+- [x] Reachability fine + `StubCache v2` + `ModuleScan` O(N) livrés sur `edge` (`f7ebc15` : **-24,9 %** Cold A/B et **6,90x** vs HEAD, **-58,4 %** LOC PHP), plus passe post-PBO (`fa4b89b` : **-19,1 %** LOC modulaire, **-25,0 %** CPU worker).
+- [ ] Consommer Vague 2.3 PBO en `--release` (déjà propagée sur `edge-phpurs` `748413e` ; bump `spago.lock` + mesure A/B).
+- [x] **Audit élision de clones uniques (`phpurs`) : NO-GO** (`3,38 %` des allocs explicites seulement, plafond < 1 à 3 % mur).
 
 ### 3.4 `pypurs` (Python) : fort levier PBO (coût des appels/closures Python)
 - [x] Reachability fine + `StubCache v2` livrés sur `edge` (`5c44adb` : **-27,1 %** Cold, **-20,3 %** total 4 scénarios `b8x`, **-60,4 %** LOC Python).
