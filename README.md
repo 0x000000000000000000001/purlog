@@ -2,7 +2,7 @@
   <img src="assets/purlog-logo-badge.png" alt="purlog logo" width="160" />
 </p>
 
-<h1 align="center">purlog</h1>
+<h1 align="center">📝<br>purlog</h1>
 
 <p align="center">
   A <strong>zero-FFI, semi-naive stratified Datalog engine written in pure PureScript</strong> (inspired by Rust's <a href="https://github.com/rust-lang/datafrog">Datafrog</a>). Embed it in <a href="https://github.com/aristanetworks/purescript-backend-optimizer">PBO</a> or any PureScript compiler backend for portable, bit-exact whole-program static analysis across <strong>JS</strong>, <strong>Go</strong> (<a href="https://github.com/0x000000000000000000001/gopurs"><code>gopurs</code></a>), and <strong>Rust</strong> (<a href="https://github.com/0x000000000000000000001/purust"><code>purust</code></a>).
