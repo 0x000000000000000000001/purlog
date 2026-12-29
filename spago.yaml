@@ -11,6 +11,11 @@ package:
     - st
     - tuples
     - unsafe-coerce
+  test:
+    main: Test.Main
+    dependencies:
+      - console
+      - effect
 
 workspace:
   packageSet:
