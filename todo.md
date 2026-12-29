@@ -76,15 +76,64 @@ Empreintes ORACLE identiques sur les 3 cibles :
 
 ---
 
-## Vague 1 : Gros gains additifs runtime dans `purust` (cible : les 24 à 31 % CPU Alloc / RC / drop)
+## Étape B-bis : Campagne pilote unifiée sur les 5 backends `Focus on b8x` (`Purlog.Demand`) (VALIDÉE : GO)
 
-**Prérequis :** Gate B validée. **Objectif `polypurs` :** -15 à -35 % de runtime sur les grosses applications multi-modules et `--threaded` (`mu`, `CST`, `tidy`, `gopurs` 50 pkgs, `phpurs` 20 projs, `purs-jq`, `typurs`).
+**Objectif :** factoriser le solveur dans un module unique cible-agnostique `Purlog.Demand` (`src/Purlog/Demand.purs`, 100 % PureScript zéro-FFI, zéro dépendance PBO, **26/26 tests PASS**) et valider son impact réel en conditions `Focus on b8x` sur **les 5 backends** (`purust`, `phpurs`, `pypurs`, `purjs`, `gopurs`), chacun strictement isolé dans son worktree jetable `exp/purlog-pilot` avec kill-switch `<BACKEND>_NO_PURLOG=1` permettant un A/B sur binaire natif strictement identique.
 
-### 1.1 Confinement de threads `Rc` vs `Arc` en `--threaded` (priorité #1 runtime, 100 % additif)
-- [ ] Extraire dans `purlog` les graphes de types (`adt_def`, `adt_contains_adt`, `closure_captures_adt`) et les frontières de threads (`Effect.AVar`, `Aff`/`Parallel`, FFI spawn/send).
-- [ ] Dériver `safe_rc_in_threaded(adt)` par négation stratifiée (toute composante d'ADT prouvée strictement thread-local reste en `Rc` non-atomique au lieu du basculement global binaire en `Arc`).
-- [ ] Valider par `npm run test:runtime`, `npm run test:miri` (zéro data race / UB), `check:identity` et benchs runtime sur `mu`, `typurs`, `gopurs` (50 pkgs) et `phpurs` (20 projs).
-- **Gate 1.1 :** >= 8 à 15 % de gain runtime sur les binaires `--threaded` (ou réduction marquée des atomiques dans `samply`) + 100 % Miri vert.
+### Matrice empirique complète des 5 backends (binaires natifs compilés, runs séquentiels entrelacés au calme, médiane de 3 rounds)
+
+| Backend (worktree `exp/purlog-pilot`) | Corpus `b8x` | Sortie générée (fichiers / LOC / taille) | Cold Release (OFF -> ON) | `opt + emit` Cold | Inc entrée lit. | Inc entrée struct. | Inc partagé `Util.Json.String` | `--dev` Cold (OFF -> ON) | Parité `JS == natif` & tests | Verdict |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :---: |
+| **`purust`** (`purust-purlog-pilot`) | 1 247 mods (`Test.Rust.Main`, `--threaded`) | 692 -> 496 mods (**-28,3 %**)<br>440k -> 240k LOC (**-45,4 %**)<br>43,1 -> 22,9 Mo (**-46,9 %**) | 134,24 s -> **64,03 s** (**-52,3 %**)<br>`cargo`: 114,02 -> **50,05 s** (**-56,1 %**) | 7,71 -> **2,41 s**<br>(**-68,8 %**) | `cargo` 1,13 -> **0,97 s**<br>(**-14,5 %**) | n/a | 50,27 -> **25,81 s** (**-48,7 %**)<br>`cargo`: 35,19 -> **12,44 s** (**-64,7 %**) | 27,22 -> **25,71 s**<br>(0 % régr.) | 901/901 self-host, 7/7 `check:identity`, 360/360 codegen, 14/14 Core | **GO** |
+| **`purjs`** (`purjs-purlog-pilot`, avec `StubCache v2`) | 1 295 mods (`Test.Main`) | 1 405 -> 736 `.js` (**-47,6 %**)<br>185,5k -> 76,3k LOC (**-58,8 %**)<br>14,0 -> 6,4 Mo (**-54,3 %**) | 4,77 s -> **3,57 s**<br>(**-25,2 %**) | 3,69 -> **2,34 s**<br>(**-36,4 %**) | 204,5 -> **213,7 ms**<br>(~0 ms) | 207,8 -> **203,4 ms**<br>(**-2,1 %**) | 4,05 -> **3,19 s**<br>(**-21,2 %**) | 535,8 -> **522,2 ms**<br>(0 % régr.) | 67/67 + 110/110 + 241/241 exact, 45/47 codegen (-38 % durée), `node --check` OK | **GO** |
+| **`phpurs`** (`phpurs-purlog-pilot`) | 1 295 mods (`Test.Main`) | 1 296 -> 648 `.php` (**-50,0 %**)<br>449,2k -> 186,8k LOC (**-58,4 %**)<br>39 -> 22 Mo (**-43,6 %**) | 22,73 s -> **6,35 s**<br>(**-72,1 %**, **3,58x**) | 2,97 -> **1,82 s**<br>(**-38,6 %**) | 18,59 -> **4,69 s**<br>(**-74,7 %**) | 18,67 -> **4,79 s**<br>(**-74,3 %**) | 22,09 -> **6,64 s**<br>(**-69,9 %**) | 14,87 -> **14,96 s**<br>(+0,6 %, bruit) | 12/12 golden, 355/360 codegen, `check:identity` OK, `php -l` OK (bundle 12,9 Mo) | **GO** |
+| **`pypurs`** (`pypurs-purlog-pilot`, sans `StubCache v2`) | 1 295 mods (`Test.Main`) | 1 298 -> 636 `.py` (**-51,0 %**)<br>143,2k -> 56,7k LOC (**-60,4 %**)<br>13,0 -> 6,1 Mo (**-53,1 %**) | 3,68 s -> **3,21 s**<br>(**-12,7 %**) | 2,73 -> **1,85 s**<br>(**-32,2 %**) | 131,3 -> 1 525,3 ms<br>(voir note 1) | 129,4 -> 1 479,8 ms<br>(voir note 1) | 3,45 -> 3,64 s<br>(voir note 1) | 2,25 -> **2,34 s**<br>(Purlog sauté) | 3/3 golden, 27/27 codegen (0 échec), `check:identity` OK, `task-list-api` E2E, `compileall` OK | **GO** (après port `StubCache v2`) |
+| **`gopurs`** (`gopurs-purlog-pilot`, vs BFS natif 495 LOC + passe post-mono) | 1 295 mods (`Test.Main`, `GO_PACKAGES=1` + `go build`) | `PKGS=1`: 474 -> 464 `.go`, bin 43,4 -> 43,2 Mo<br>`PKGS=0`: 572k -> 483k LOC (**-15,6 %**), `Call_` **-29,4 %** | `PKGS=1`: 17,33 -> **15,69 s** (**-9,5 %**)<br>`PKGS=0`: 25,68 -> **22,49 s** (**-12,4 %**, `go build` **-17,1 %**) | 4,69 -> **3,95 s**<br>(**-15,8 %**) | 1,24 -> **1,14 s**<br>(**-7,8 %**) | 1,17 -> 9,18 s<br>(voir note 2) | 2,61 -> **2,32 s**<br>(**-11,1 %**, `opt` **-20,9 %**) | 6,20 -> **6,02 s**<br>(**-2,8 %**) | 33/33 `cli`, 39/39 `ffi`, 12/12 `profiles`, 35/35 `persistent`, 25/25 `JS == natif` | **GO** (après fix cutoff `struct`) |
+
+### Enseignements architecturaux critiques découverts empiriquement
+
+1. **Pourquoi `StubCache v2` (persister `ModuleFacts` dans le cache de stubs) est indispensable (`purjs` vs `pypurs`) :**
+   - Dans `purjs-purlog-pilot`, `StubCache` (`purjs-stubs-v2.bin`) persiste `exports` + `declRefs` (`ModuleFacts`) aux côtés des stubs : `lazyEligible` reste actif en Release, zéro module `mu` inchangé n'est matérialisé sur un edit 1 fichier -> **-25,2 % en Cold**, **~0 ms de surcoût en incrémental 1 fichier**, et **-21,2 % en incrémental partagé** (total 4 scénarios `Focus on b8x` : `9,23 s -> 7,17 s`, **-22,3 %**).
+   - Dans `pypurs-purlog-pilot`, désactiver `lazyEligible` sans `StubCache v2` force `mu` à re-matérialiser 1 295 AST CoreFn depuis `.mu-cache` à chaque edit (`+1,2 s`), masquant le gain `opt+emit` (-32,2 %) sur les edits incrémentaux. **Prérequis de merge pour `pypurs` et `phpurs` :** porter exactement le schéma `StubCache v2` validé dans `purjs-purlog-pilot`.
+2. **Découverte post-monomorphisation sur `gopurs` (et applicable à PBO/tous les backends monomorphisants) :**
+   - `PBOMono.monomorphize` (`Monomorphize.purs:1548`) réécrit `m.exports = getBindIdents finalDecls` (ré-exportant 100 % des bindings et gardant vivantes les fonctions polymorphes d'origine dont tous les appels ont été spécialisés).
+   - Exécuter une 2e passe `Purlog.Demand.solveDemand` post-monomorphisation (coût : **41 ms** sur `b8x`) élimine **735 déclarations polymorphes mortes** (`8 235 -> 7 500`) et réduit les exports de **-54,2 %** (`8 235 -> 3 771`), battant le BFS manuel existant de `gopurs` sur Cold (`-9,5 %`, `opt+emit -15,8 %`, `go build -8,7 %`), sur `lit` (`-7,8 %`), sur `shared` (`-11,1 %`) et sur monolithique (`go build -17,1 %`, `func Call_ -29,4 %`).
+   - **Point à corriger avant merge dans `gopurs` :** sur `inc_entry_structural` (ajout d'un helper exporté non appelé dans `Test.Main`), `checkLiveDeclPreservation` / `post-mono` invalide aujourd'hui le chemin projeté (`1,17 s -> 9,18 s`) car le nouvel export mort entre dans la comparaison avant filtrage `extDemanded`. Ignorer les exports morts du module d'entrée dans le test de préservation rétablit le cutoff à `~1,1 s`.
+3. **Garde-fou `phpurs` HEAD (`d0c3e7a`) :** le gain spectaculaire `finalize` (`18,6 s -> 3,5 s`, **-81 %**) provient du fait que la réduction de -50 % des modules émis divise par 4 le scan quadratique `computeRuntimeReachable` introduit dans `phpurs` HEAD, tout en coupant également `opt+emit` de **-38,6 %** et le bundle/LOC PHP de **-58,4 %**.
+4. **Garde-fou `purust` LTO :** conserver `activeCodeSize <= 12 Mo` dans `Purust.Workspace` pour empêcher que l'élagage ne fasse basculer de gros projets (`b8x`, 496 modules / 22,9 Mo) en `lto = "thin"`.
+
+### Procédure de rollback intégral (zéro pollution)
+Aucun dépôt principal n'a été modifié durant toute la campagne. Pour annuler totalement un ou tous les pilotes :
+```bash
+git -C /Users/0x1/Documents/htdocs/purust/purust worktree remove --force /Users/0x1/Documents/htdocs/purust/purust-purlog-pilot && git -C /Users/0x1/Documents/htdocs/purust/purust branch -D exp/purlog-pilot
+git -C /Users/0x1/Documents/htdocs/phpurs/phpurs worktree remove --force /Users/0x1/Documents/htdocs/phpurs/phpurs-purlog-pilot && git -C /Users/0x1/Documents/htdocs/phpurs/phpurs branch -D exp/purlog-pilot
+git -C /Users/0x1/Documents/htdocs/pypurs/pypurs worktree remove --force /Users/0x1/Documents/htdocs/pypurs/pypurs-purlog-pilot && git -C /Users/0x1/Documents/htdocs/pypurs/pypurs branch -D exp/purlog-pilot
+git -C /Users/0x1/Documents/htdocs/purjs worktree remove --force /Users/0x1/Documents/htdocs/purjs-purlog-pilot && git -C /Users/0x1/Documents/htdocs/purjs branch -D exp/purlog-pilot
+git -C /Users/0x1/Documents/htdocs/gopurs/gopurs worktree remove --force /Users/0x1/Documents/htdocs/gopurs/gopurs-purlog-pilot && git -C /Users/0x1/Documents/htdocs/gopurs/gopurs branch -D exp/purlog-pilot
+```
+
+---
+
+## Vague 1 : Évaluation empirique des leviers runtime dans `purust`
+
+**Méthode :** avant toute implémentation lourde, mesurer le plafond théorique réel et profiler sur des programmes applicatifs concrets (`polypurs` Core, `PureScript.CST.Parser` sur 60 vrais fichiers `.purs`, `purlog`).
+
+### 1.1 Confinement de threads `Rc` vs `Arc` en `--threaded` : **VERDICT EMPIRIQUE = NO-GO**
+- [x] Mesure du plafond théorique absolu (basculement de 100 % du programme entre `--single-threaded` et `--threaded`, soit le maximum mathématiquement atteignable même par un analyseur oracle parfait) :
+  - `polypurs` Core (14 benchmarks) : `28,693 ms -> 28,935 ms` (**+0,84 %**).
+  - `PureScript.CST.Parser` (60 vrais `.purs` x 5 iters = 300 parses) : runs stabilisés `6 821 ms -> 6 989 ms` (**+2,4 %**, médiane 5 runs **-1,6 %**).
+  - `purlog` (`purust.facts`, 3,29 M faits) : `626 ms -> 645 ms` (**+3,0 %**).
+- **Cause empirique :** `runtime/perceus_ptr/src/threaded.rs` élimine déjà >90 % du trafic atomique (`cur == 1` fast path, `STICKY_THRESHOLD`, tag thread `TPIDRRO_EL0`, `PhaseArena`, `PerceusLowering`).
+- **Décision :** **NO-GO** (plafond théorique de 0,8 % à 3,0 %, largement sous la Gate 1.1 >= 8-15 % et sous le seuil anti-miettes 5-10 %).
+
+### 1.1-bis Directives PBO `InlineAlways` pilotées par `Purlog.Demand.singleCallerDeclsByMod` : **VERDICT EMPIRIQUE = NO-GO**
+- [x] Le profil CPU (`sample`) sur `PureScript.CST.Parser` montre que le vrai hotspot hors regex (~45 % CPU) est `drop_in_place<Value>`, `mi_malloc/mi_free`, `Value::call_func4/2` et les 905 closures CPS dynamiques (`Func4::Shared(Arc::new(...))`).
+- [x] Test A/B réel dans `purust-purlog-pilot` (flag opt-in `PURUST_PURLOG_INLINE=1` injectant `InlineRef -> InlineAlways` dans `InlineDirectiveMap` pour les déclarations `singleCallerDeclsByMod` non récursives, mesuré sur 60 fichiers `.purs` x 5 iters = 300 parses, 5 rounds entrelacés, oracle identique `DECLS=6800`) :
+  - `Func4::Shared` dans `PureScript.CST.Parser` : `72 -> 59` (-18,1 %), mais `Arc::new` : `905 -> 893` (**-1,3 % seulement**).
+  - Temps `optimize + generate` : `5 793 -> 6 606 ms` (**+14,0 %**).
+  - Runtime médian (5 rounds entrelacés) : `3 653,2 ms -> 3 789,7 ms` (**+3,74 % plus lent**, régressif sur 5/5 rounds : `[3653, 3770, 3585, 3578, 3717]` vs `[3790, 3862, 3752, 3787, 3883]`).
+- **Cause empirique :** les 893 allocations `Arc::new` chaudes ne viennent pas de helpers top-level à appelant unique mais des continuations CPS/trampoline (`more (\_ -> ...)`) créées dynamiquement à chaque token dans `PureScript.CST.Parser.Monad.bind`. Forcer `InlineAlways` globalement grossit l'IR LLVM / l'empreinte icache des combinateurs chauds, tandis que la réduction des exports par `Purlog.Demand` débloque déjà gratuitement l'heuristique conservatrice `singleUsePrivate` de PBO.
+- **Décision :** **NO-GO** (hook `PURUST_PURLOG_INLINE` retiré du pilote).
 
 ### 1.2 ABI compositionnelle par paramètre (suppression des `blockedNames` et des bornes `fixpoint 6`)
 - [ ] Unifier les analyses d'emprunt/consommation (`strBorrow`, `rcPborrow`, `valBorrow`, `effBorrow`, `sliceForward`, `&dyn Fn` `hoParamNonEscaping`, `unboxedRet`) dans un seul solveur stratifié `purlog` travaillant sur résumés cross-module.
