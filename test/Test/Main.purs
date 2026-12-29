@@ -6,11 +6,14 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
+import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console (log)
 import Purlog.Compiler (CompilerEdb, analyzeCompiler, defaultConfig, emptyEdb)
+import Purlog.Demand (defaultPolicy, solveDemand)
 import Purlog.Relation
   ( Rel1
   , Rel2(..)
@@ -286,8 +289,53 @@ main = do
   c11 <- assert "Purete 0-CFA : ModB.process pur, Main.main impur" (has1 "ModB.process" t res.pureReachable && not (has1 "Main.main" t res.pureReachable))
   c12 <- assert "Widening soundness : v_poly -> wideFlow + unknownTarget + NOT devirtMono" (has1 "v_poly" t res.wideFlow && has1 "Poly.site" t res.unknownTarget && not (has2 "Poly.site" "Poly.f1" t res.devirtMono))
 
-  let allOk = u1 && u2 && u3 && u4 && u5 && u6 && u7 && u8 && u9 && u10 && c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && c9 && c10 && c11 && c12
+  -- Suite 3 : Purlog.Demand (whole-program reachability, export demand & single-caller)
+  let
+    demandMods =
+      [ { name: "Main"
+        , exports: [ "main" ]
+        , foreignNames: []
+        , declRefs: Map.fromFoldable
+            [ Tuple "main" [ { mod: "ModA", ident: "entry" } ]
+            , Tuple "deadMain" [ { mod: "DeadMod", ident: "x" } ]
+            ]
+        }
+      , { name: "ModA"
+        , exports: [ "entry", "internalOnly", "shared", "deadExport", "selfRec" ]
+        , foreignNames: []
+        , declRefs: Map.fromFoldable
+            [ Tuple "entry" [ { mod: "ModA", ident: "internalOnly" }, { mod: "ModA", ident: "shared" }, { mod: "ModA", ident: "selfRec" } ]
+            , Tuple "internalOnly" [ { mod: "ModA", ident: "shared" } ]
+            , Tuple "shared" []
+            , Tuple "selfRec" [ { mod: "ModA", ident: "selfRec" } ]
+            , Tuple "deadExport" [ { mod: "DeadMod", ident: "x" } ]
+            ]
+        }
+      , { name: "DeadMod"
+        , exports: [ "x" ]
+        , foreignNames: []
+        , declRefs: Map.fromFoldable [ Tuple "x" [] ]
+        }
+      , { name: "HookTarget"
+        , exports: [ "synth", "unused" ]
+        , foreignNames: []
+        , declRefs: Map.fromFoldable [ Tuple "synth" [], Tuple "unused" [] ]
+        }
+      ]
+    dPol = (defaultPolicy "Main")
+      { modHelperRefs = [ { fromMod: "ModA", target: { mod: "HookTarget", ident: "synth" } } ] }
+    dRes = solveDemand dPol demandMods
+    hasIn m nm mp = case Map.lookup m mp of
+      Just s -> Set.member nm s
+      Nothing -> false
+
+  d1 <- assert "Demand: dead decls & DeadMod pruned" (hasIn "ModA" "entry" dRes.reachableDeclsByMod && hasIn "ModA" "internalOnly" dRes.reachableDeclsByMod && not (hasIn "ModA" "deadExport" dRes.reachableDeclsByMod) && not (hasIn "DeadMod" "x" dRes.reachableDeclsByMod))
+  d2 <- assert "Demand: export narrowing drops internalOnly from extDemanded" (hasIn "ModA" "entry" dRes.extDemandedByMod && not (hasIn "ModA" "internalOnly" dRes.extDemandedByMod) && not (hasIn "ModA" "shared" dRes.extDemandedByMod))
+  d3 <- assert "Demand: modHelperRefs keeps HookTarget.synth only (not unused)" (hasIn "HookTarget" "synth" dRes.reachableDeclsByMod && hasIn "HookTarget" "synth" dRes.extDemandedByMod && not (hasIn "HookTarget" "unused" dRes.reachableDeclsByMod))
+  d4 <- assert "Demand: singleCaller detects internalOnly & entry, excludes shared & selfRec & synth" (hasIn "ModA" "internalOnly" dRes.singleCallerDeclsByMod && hasIn "ModA" "entry" dRes.singleCallerDeclsByMod && not (hasIn "ModA" "shared" dRes.singleCallerDeclsByMod) && not (hasIn "ModA" "selfRec" dRes.singleCallerDeclsByMod) && not (hasIn "HookTarget" "synth" dRes.singleCallerDeclsByMod))
+
+  let allOk = u1 && u2 && u3 && u4 && u5 && u6 && u7 && u8 && u9 && u10 && c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && c9 && c10 && c11 && c12 && d1 && d2 && d3 && d4
   if allOk then
-    log "\nALL 22/22 TESTS PASSED."
+    log "\nALL 26/26 TESTS PASSED."
   else
     log "\nERROR: SOME TESTS FAILED!"
